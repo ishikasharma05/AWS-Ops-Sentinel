@@ -1,105 +1,76 @@
-terraform {
-  required_providers {
-    aws = { source = "hashicorp/aws", version = "~> 5.0" }
-  }
-}
+name: build-and-deploy
 
-provider "aws" {
-  region = var.region
-}
+on:
+  push:
+    branches: [main]
+  pull_request:
 
-variable "region" { default = "ap-south-1" }
-variable "github_repo" { default = "ishikasharma05/AWS-Ops-Sentinel" }
+permissions:
+  id-token: write
+  contents: read
 
-data "aws_caller_identity" "me" {}
+concurrency:
+  group: terraform-dev
+  cancel-in-progress: false
 
-# ---------- Remote state ----------
-resource "aws_s3_bucket" "tfstate" {
-  bucket = "aws-ops-sentinel-tfstate-${data.aws_caller_identity.me.account_id}"
-}
+env:
+  AWS_REGION: ap-south-1
+  TF_DIR: terraform/environments/dev
+  ECR_REPO_NAME: aws-ops-sentinel-app
+  IMAGE_TAG: ${{ github.sha }}
 
-resource "aws_s3_bucket_versioning" "tfstate" {
-  bucket = aws_s3_bucket.tfstate.id
-  versioning_configuration { status = "Enabled" }
-}
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
 
-resource "aws_s3_bucket_server_side_encryption_configuration" "tfstate" {
-  bucket = aws_s3_bucket.tfstate.id
-  rule {
-    apply_server_side_encryption_by_default { sse_algorithm = "AES256" }
-  }
-}
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::662252246018:role/aws-ops-sentinel-github-actions
+          aws-region: ${{ env.AWS_REGION }}
 
-resource "aws_s3_bucket_public_access_block" "tfstate" {
-  bucket                  = aws_s3_bucket.tfstate.id
-  block_public_acls       = true
-  block_public_policy     = true
-  ignore_public_acls      = true
-  restrict_public_buckets = true
-}
+      - uses: aws-actions/amazon-ecr-login@v2
 
-# ---------- ECR ----------
-resource "aws_ecr_repository" "app" {
-  name                 = "aws-ops-sentinel-app"
-  image_tag_mutability = "IMMUTABLE"
-  image_scanning_configuration { scan_on_push = true }
-}
+      - name: Build and push image (skip if tag exists)
+        if: github.event_name == 'push'
+        run: |
+          if aws ecr describe-images \
+              --repository-name "$ECR_REPO_NAME" \
+              --image-ids imageTag="$IMAGE_TAG" >/dev/null 2>&1; then
+            echo "Image tag $IMAGE_TAG already exists in ECR, skipping build and push"
+          else
+            docker build -t ${{ vars.ECR_REPO_URL }}:$IMAGE_TAG app
+            docker push ${{ vars.ECR_REPO_URL }}:$IMAGE_TAG
+          fi
 
-resource "aws_ecr_lifecycle_policy" "app" {
-  repository = aws_ecr_repository.app.name
-  policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Keep last 10 images"
-      selection    = { tagStatus = "any", countType = "imageCountMoreThan", countNumber = 10 }
-      action       = { type = "expire" }
-    }]
-  })
-}
+      - uses: hashicorp/setup-terraform@v3
 
-# ---------- GitHub OIDC ----------
-data "aws_iam_openid_connect_provider" "github" {
-  url = "https://token.actions.githubusercontent.com"
-}
+      - name: Terraform fmt / init / validate
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform fmt -check -recursive
+          terraform init -input=false
+          terraform validate
 
-data "aws_iam_policy_document" "gha_trust" {
-  statement {
-    actions = ["sts:AssumeRoleWithWebIdentity"]
-    principals {
-      type        = "Federated"
-      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
-    }
-    condition {
-      test     = "StringEquals"
-      variable = "token.actions.githubusercontent.com:aud"
-      values   = ["sts.amazonaws.com"]
-    }
-    condition {
-      test     = "StringLike"
-      variable = "token.actions.githubusercontent.com:sub"
-      values = [
-        # New GitHub format (owner and repo IDs embedded)
-        "repo:ishikasharma05@217627965/AWS-Ops-Sentinel@1482359681:ref:refs/heads/main",
-        "repo:ishikasharma05@217627965/AWS-Ops-Sentinel@1482359681:pull_request",
-        # Old format, kept as a fallback
-        "repo:${var.github_repo}:ref:refs/heads/main",
-        "repo:${var.github_repo}:pull_request",
-      ]
-    }
-  }
-}
+      - name: Terraform plan
+        working-directory: ${{ env.TF_DIR }}
+        run: >
+          terraform plan -input=false -out=tfplan
+          -var="container_image=${{ vars.ECR_REPO_URL }}:${{ github.sha }}"
 
-resource "aws_iam_role" "github_actions" {
-  name               = "aws-ops-sentinel-github-actions"
-  assume_role_policy = data.aws_iam_policy_document.gha_trust.json
-}
+      - name: Terraform apply
+        if: github.event_name == 'push'
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform apply -input=false tfplan
 
-# Broad for now so Terraform can manage VPC/ECS/IAM; tighten in Phase 4 polish
-resource "aws_iam_role_policy_attachment" "gha_admin" {
-  role       = aws_iam_role.github_actions.name
-  policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
-}
-
-output "state_bucket" { value = aws_s3_bucket.tfstate.bucket }
-output "ecr_repo_url" { value = aws_ecr_repository.app.repository_url }
-output "github_role_arn" { value = aws_iam_role.github_actions.arn }
+      - name: Smoke test /health
+        if: github.event_name == 'push'
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          URL=$(terraform output -raw alb_dns_name)
+          for i in {1..20}; do
+            curl -fs "http://$URL/health" && exit 0
+            sleep 15
+          done
+          echo "Health check failed"; exit 1
