@@ -67,7 +67,7 @@ data "aws_iam_policy_document" "gha_trust" {
     actions = ["sts:AssumeRoleWithWebIdentity"]
     principals {
       type        = "Federated"
-identifiers = [data.aws_iam_openid_connect_provider.github.arn]
+      identifiers = [data.aws_iam_openid_connect_provider.github.arn]
     }
     condition {
       test     = "StringEquals"
@@ -78,6 +78,10 @@ identifiers = [data.aws_iam_openid_connect_provider.github.arn]
       test     = "StringLike"
       variable = "token.actions.githubusercontent.com:sub"
       values = [
+        # New GitHub format (owner and repo IDs embedded)
+        "repo:ishikasharma05@217627965/AWS-Ops-Sentinel@1482359681:ref:refs/heads/main",
+        "repo:ishikasharma05@217627965/AWS-Ops-Sentinel@1482359681:pull_request",
+        # Old format, kept as a fallback
         "repo:${var.github_repo}:ref:refs/heads/main",
         "repo:${var.github_repo}:pull_request",
       ]
@@ -96,6 +100,6 @@ resource "aws_iam_role_policy_attachment" "gha_admin" {
   policy_arn = "arn:aws:iam::aws:policy/AdministratorAccess"
 }
 
-output "state_bucket"    { value = aws_s3_bucket.tfstate.bucket }
-output "ecr_repo_url"    { value = aws_ecr_repository.app.repository_url }
+output "state_bucket" { value = aws_s3_bucket.tfstate.bucket }
+output "ecr_repo_url" { value = aws_ecr_repository.app.repository_url }
 output "github_role_arn" { value = aws_iam_role.github_actions.arn }
