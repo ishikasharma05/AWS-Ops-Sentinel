@@ -9,7 +9,7 @@ terraform {
   }
 
   backend "s3" {
-    bucket       = "aws-ops-sentinel-tfstate-<YOUR_ACCOUNT_ID>"
+    bucket       = "aws-ops-sentinel-tfstate-662252246018"
     key          = "dev/terraform.tfstate"
     region       = "ap-south-1"
     encrypt      = true
