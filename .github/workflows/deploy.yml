@@ -34,8 +34,7 @@ jobs:
           p = sys.argv[1].split('.')[1]
           p += '=' * (-len(p) % 4)
           c = json.loads(base64.urlsafe_b64decode(p))
-          print("sub:", c["sub"])
-          print("aud:", c["aud"])
+          print(f"::notice title=OIDC claims::sub={c['sub']} aud={c['aud']}")
           EOF
 
       - uses: aws-actions/configure-aws-credentials@v4
