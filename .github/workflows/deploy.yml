@@ -9,6 +9,10 @@ permissions:
   id-token: write
   contents: read
 
+concurrency:
+  group: terraform-dev
+  cancel-in-progress: false
+
 env:
   AWS_REGION: ap-south-1
   TF_DIR: terraform/environments/dev
@@ -19,6 +23,20 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      # TEMPORARY: remove once OIDC login works
+      - name: Debug OIDC claims
+        run: |
+          TOKEN=$(curl -sH "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | jq -r .value)
+          python3 - "$TOKEN" << 'EOF'
+          import sys, base64, json
+          p = sys.argv[1].split('.')[1]
+          p += '=' * (-len(p) % 4)
+          c = json.loads(base64.urlsafe_b64decode(p))
+          print("sub:", c["sub"])
+          print("aud:", c["aud"])
+          EOF
 
       - uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -46,8 +64,7 @@ jobs:
         working-directory: ${{ env.TF_DIR }}
         run: >
           terraform plan -input=false -out=tfplan
-          -var="image_tag=$IMAGE_TAG"
-          -var="ecr_repo_url=${{ vars.ECR_REPO_URL }}"
+          -var="container_image=${{ vars.ECR_REPO_URL }}:${{ github.sha }}"
 
       - name: Terraform apply
         if: github.event_name == 'push'
