@@ -1,11 +1,19 @@
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = ">= 1.10.0"
 
   required_providers {
     aws = {
       source  = "hashicorp/aws"
       version = "~> 5.0"
     }
+  }
+
+  backend "s3" {
+    bucket       = "aws-ops-sentinel-tfstate-<YOUR_ACCOUNT_ID>"
+    key          = "dev/terraform.tfstate"
+    region       = "ap-south-1"
+    encrypt      = true
+    use_lockfile = true
   }
 }
 
@@ -61,8 +69,8 @@ module "ecs" {
   private_subnet_ids    = module.networking.private_subnet_ids
   ecs_security_group_id = module.networking.ecs_security_group_id
   target_group_arn      = module.alb.target_group_arn
-  execution_role_arn    = module.iam.ecs_task_execution_role_arn   # ← changed
-  task_role_arn         = module.iam.ecs_task_role_arn             # ← changed
+  execution_role_arn    = module.iam.ecs_task_execution_role_arn
+  task_role_arn         = module.iam.ecs_task_role_arn
   container_image       = var.container_image
   desired_count         = 2
   tags                  = var.tags

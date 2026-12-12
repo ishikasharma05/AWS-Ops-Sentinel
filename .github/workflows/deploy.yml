@@ -1,0 +1,66 @@
+name: build-and-deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  id-token: write
+  contents: read
+
+env:
+  AWS_REGION: ap-south-1
+  TF_DIR: terraform/environments/dev
+  IMAGE_TAG: ${{ github.sha }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push image
+        if: github.event_name == 'push'
+        run: |
+          docker build -t ${{ vars.ECR_REPO_URL }}:$IMAGE_TAG app
+          docker push ${{ vars.ECR_REPO_URL }}:$IMAGE_TAG
+
+      - uses: hashicorp/setup-terraform@v3
+
+      - name: Terraform fmt / init / validate
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          terraform fmt -check -recursive
+          terraform init -input=false
+          terraform validate
+
+      - name: Terraform plan
+        working-directory: ${{ env.TF_DIR }}
+        run: >
+          terraform plan -input=false -out=tfplan
+          -var="image_tag=$IMAGE_TAG"
+          -var="ecr_repo_url=${{ vars.ECR_REPO_URL }}"
+
+      - name: Terraform apply
+        if: github.event_name == 'push'
+        working-directory: ${{ env.TF_DIR }}
+        run: terraform apply -input=false tfplan
+
+      - name: Smoke test /health
+        if: github.event_name == 'push'
+        working-directory: ${{ env.TF_DIR }}
+        run: |
+          URL=$(terraform output -raw alb_dns_name)
+          for i in {1..20}; do
+            curl -fs "http://$URL/health" && exit 0
+            sleep 15
+          done
+          echo "Health check failed"; exit 1
